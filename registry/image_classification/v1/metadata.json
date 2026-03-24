@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "task_type": "image_classification",
+  "experiment_id": "41db3954-2cbf-49c7-875e-cf82f097c8cd",
+  "registered_at": "2026-03-10T12:10:12.884613",
+  "metrics": {
+    "val_accuracy": 0.9950000047683716
+  },
+  "config": {
+    "model": "MobileNetV2",
+    "learning_rate": 0.001,
+    "batch_size": 32,
+    "epochs": 10,
+    "fine_tune_layers": 20
+  },
+  "model_path": "registry\\image_classification\\v1\\model.h5"
+}

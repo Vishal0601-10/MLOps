@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Secrets
+.env
+.env.*
+
+# Logs
+logs/
+*.log
+
+# Large local data & uploads (regenerate locally)
+uploaded_datasets/
+dataset/
+
+# Keras / registry weights (train or copy in locally; files often exceed sensible git size)
+*.h5
+
+# Per-run experiment folders (tracker writes fresh runs locally)
+experiments/*
+!experiments/results.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
