@@ -1,75 +1,166 @@
-import pandas as pd
+import json
+from dataclasses import dataclass
 import os
-from sklearn.model_selection import train_test_split
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.linear_model import LogisticRegression
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+import numpy as np
+import pandas as pd
+import torch
 from sklearn.metrics import accuracy_score
-import joblib
-from training_progress import TrainingProgressTracker
 
-def train_nlp_model(config, dataset_path, experiment_id=None, model_name=None):
-    file = [f for f in os.listdir(dataset_path) if f.endswith(".csv")][0]
-    df = pd.read_csv(os.path.join(dataset_path, file))
+from paths import atomic_write_json, dataset_dir, run_dir
 
-    X = df.iloc[:, 0]
-    y = df.iloc[:, 1]
 
-    vectorizer = TfidfVectorizer(max_features=config.get("max_features", 5000))
-    X_vec = vectorizer.fit_transform(X)
+def _detect_text_col(df: pd.DataFrame) -> str:
+    hints = ["text", "content", "review", "tweet", "comment", "sentence", "body", "message"]
+    lower = {c.lower(): c for c in df.columns}
+    for h in hints:
+        for k, v in lower.items():
+            if h in k:
+                return v
+    obj_cols = [c for c in df.columns if df[c].dtype == object]
+    return obj_cols[0] if obj_cols else df.columns[0]
 
-    X_train, X_val, y_train, y_val = train_test_split(X_vec, y, test_size=0.2, random_state=42)
 
-    # Use early stopping with warm_start for logistic regression
-    model = LogisticRegression(
-        max_iter=config.get("max_iter", 1000),
-        warm_start=True,
-        random_state=42
+def _detect_label_col(df: pd.DataFrame, config: Dict[str, Any]) -> str:
+    priority = [
+        "label",
+        "target",
+        "class",
+        "y",
+        "output",
+        "result",
+        "Category",
+        "Label",
+        "Target",
+    ]
+    if config.get("label_column"):
+        return str(config["label_column"])
+    if config.get("target_column"):
+        return str(config["target_column"])
+    mapping = {c.lower(): c for c in df.columns}
+    for p in priority:
+        k = p.lower()
+        if k in mapping:
+            return mapping[k]
+    return df.columns[-1]
+
+
+@dataclass
+class _TextDataset(torch.utils.data.Dataset):
+    encodings: Dict[str, Any]
+    labels: list[int]
+
+    def __len__(self) -> int:
+        return len(self.labels)
+
+    def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
+        item = {k: torch.tensor(v[idx]) for k, v in self.encodings.items()}
+        item["labels"] = torch.tensor(self.labels[idx])
+        return item
+
+
+def train_nlp_model(
+    config: Dict[str, Any],
+    dataset_path: str,
+    experiment_id: Optional[str] = None,
+    model_name: Optional[str] = None,
+    dataset_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Fine-tune distilbert-base-uncased using HuggingFace Trainer API.
+    Saves model into the run artifacts directory.
+    """
+    root = Path(dataset_path)
+    # Lazy-import transformers to avoid failing global pipeline imports in environments
+    # where TF/Keras compatibility packages are missing.
+    os.environ.setdefault("USE_TF", "0")
+    os.environ.setdefault("TRANSFORMERS_NO_TF", "1")
+    from transformers import (
+        AutoModelForSequenceClassification,
+        AutoTokenizer,
+        Trainer,
+        TrainingArguments,
     )
-    
-    # Initialize progress tracker (optional for live tracking)
-    tracker = None
-    if experiment_id and model_name:
-        tracker = TrainingProgressTracker(
-            experiment_id=experiment_id,
-            model_name=model_name or config.get("model", "unknown")
-        )
-    
-    # Monitor validation accuracy for early stopping
-    best_val_acc = 0
-    patience = config.get("patience", 5)
-    patience_counter = 0
-    
-    # Incremental training with early stopping
-    n_iter_max = config.get("epochs", 20)
-    for epoch in range(n_iter_max):
-        model.fit(X_train, y_train)
-        
-        # Get training and validation accuracy
-        train_pred = model.predict(X_train)
-        train_acc = accuracy_score(y_train, train_pred)
-        
-        val_pred = model.predict(X_val)
-        val_acc_current = accuracy_score(y_val, val_pred)
-        
-        # Log progress if tracker is available
-        if tracker:
-            tracker.log_epoch(epoch=epoch + 1, accuracy=train_acc, val_accuracy=val_acc_current)
-        
-        if val_acc_current > best_val_acc:
-            best_val_acc = val_acc_current
-            patience_counter = 0
-        else:
-            patience_counter += 1
-            if patience_counter >= patience:
-                break
-    
-    # Mark training as complete
-    if tracker:
-        tracker.finish()
-    
-    preds = model.predict(X_val)
-    acc = accuracy_score(y_val, preds)
 
-    joblib.dump((model, vectorizer), "nlp_model.pkl")
+    train_csv = root / "train.csv"
+    val_csv = root / "val.csv"
+    if (not train_csv.exists() or not val_csv.exists()) and dataset_id:
+        root2 = dataset_dir(dataset_id)
+        train_csv = root2 / "train.csv"
+        val_csv = root2 / "val.csv"
+    if not train_csv.exists() or not val_csv.exists():
+        raise FileNotFoundError("Missing train.csv/val.csv. Run DatasetPreprocessor first.")
 
-    return {"val_accuracy": acc}
+    train_df = pd.read_csv(train_csv)
+    val_df = pd.read_csv(val_csv)
+
+    text_col = _detect_text_col(train_df)
+    label_col = _detect_label_col(train_df, config)
+
+    train_texts = train_df[text_col].astype(str).tolist()
+    val_texts = val_df[text_col].astype(str).tolist()
+
+    # Encode labels to ids
+    labels_raw = sorted(set(train_df[label_col].astype(str).tolist()))
+    label_to_id = {l: i for i, l in enumerate(labels_raw)}
+    y_train = [label_to_id[str(x)] for x in train_df[label_col].astype(str).tolist()]
+    y_val = [label_to_id.get(str(x), 0) for x in val_df[label_col].astype(str).tolist()]
+
+    tokenizer = AutoTokenizer.from_pretrained("distilbert-base-uncased")
+    enc_train = tokenizer(train_texts, truncation=True, padding=True, max_length=128)
+    enc_val = tokenizer(val_texts, truncation=True, padding=True, max_length=128)
+
+    train_ds = _TextDataset(enc_train, y_train)
+    val_ds = _TextDataset(enc_val, y_val)
+
+    model = AutoModelForSequenceClassification.from_pretrained(
+        "distilbert-base-uncased", num_labels=len(label_to_id)
+    )
+
+    out_dir = None
+    if dataset_id and experiment_id:
+        out_dir = run_dir(dataset_id, experiment_id) / "nlp_model"
+        out_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        out_dir = Path("nlp_model")
+
+    args = TrainingArguments(
+        output_dir=str(out_dir),
+        num_train_epochs=int(config.get("epochs", 3)),
+        per_device_train_batch_size=int(config.get("batch_size", 8)),
+        per_device_eval_batch_size=int(config.get("batch_size", 8)),
+        evaluation_strategy="epoch",
+        save_strategy="epoch",
+        logging_strategy="epoch",
+        load_best_model_at_end=True,
+        metric_for_best_model="accuracy",
+        greater_is_better=True,
+        report_to=[],
+    )
+
+    def compute_metrics(eval_pred):
+        logits, labels = eval_pred
+        preds = np.argmax(logits, axis=-1)
+        return {"accuracy": accuracy_score(labels, preds)}
+
+    trainer = Trainer(
+        model=model,
+        args=args,
+        train_dataset=train_ds,
+        eval_dataset=val_ds,
+        tokenizer=tokenizer,
+        compute_metrics=compute_metrics,
+    )
+
+    trainer.train()
+    metrics = trainer.evaluate()
+    val_acc = float(metrics.get("eval_accuracy", 0.0) or 0.0)
+
+    trainer.save_model(str(out_dir))
+    tokenizer.save_pretrained(str(out_dir))
+    atomic_write_json(out_dir / "label_map.json", {"label_to_id": label_to_id, "id_to_label": labels_raw})
+    atomic_write_json(out_dir / "feature_columns.json", {"text_column": text_col, "label_column": label_col})
+
+    return {"val_accuracy": val_acc}

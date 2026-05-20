@@ -1,6 +1,13 @@
 import os
+from typing import Any, Dict, Optional
+
 from PIL import Image
 import numpy as np
+
+from logger import get_logger
+
+
+logger = get_logger("dataset_analyzer")
 
 def analyze_dataset(dataset_path):
 
@@ -21,15 +28,26 @@ def analyze_dataset(dataset_path):
                     image_sizes.append(img.size)
                     count += 1
                     total_images += 1
-                except:
+                except Exception as e:
+                    logger.warning(f"Skipping unreadable image {img_path}: {e}")
                     continue
 
             class_distribution[class_folder] = count
 
+    if not image_sizes or not class_distribution:
+        return {
+            "num_classes": 0,
+            "total_images": 0,
+            "avg_image_size": None,
+            "class_distribution": {},
+            "imbalance_ratio": 0.0,
+        }
+
     avg_width = int(np.mean([size[0] for size in image_sizes]))
     avg_height = int(np.mean([size[1] for size in image_sizes]))
 
-    imbalance_ratio = max(class_distribution.values()) / min(class_distribution.values())
+    nonzero = [v for v in class_distribution.values() if v > 0]
+    imbalance_ratio = (max(nonzero) / min(nonzero)) if nonzero else 0.0
 
     metadata = {
         "num_classes": len(class_distribution),

@@ -1,74 +1,91 @@
+"""Structured logging helpers for AutoVision."""
+
 import logging
-import os
 from datetime import datetime
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import Dict, Optional, Tuple
+
+from paths import LOGS_DIR, dataset_logs_dir, ensure_base_dirs
 
 
-def setup_logging(experiment_id=None):
-    logs_dir = "logs"
-    os.makedirs(logs_dir, exist_ok=True)
-    
-    # Create logger
-    logger = logging.getLogger("autovision")
-    logger.setLevel(logging.DEBUG)
-    
-    # Remove existing handlers to avoid duplicates
+class DatasetFormatter(logging.Formatter):
+    """Formatter including dataset id in every log line."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        if not hasattr(record, "dataset_id"):
+            record.dataset_id = "-"
+        return super().format(record)
+
+
+_LOGGER_CACHE: Dict[Tuple[str, str], logging.Logger] = {}
+
+
+def _build_handler(path: Path, formatter: logging.Formatter) -> RotatingFileHandler:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(
+        filename=str(path),
+        maxBytes=10 * 1024 * 1024,
+        backupCount=3,
+        encoding="utf-8",
+    )
+    handler.setLevel(logging.INFO)
+    handler.setFormatter(formatter)
+    return handler
+
+
+def get_logger(name: str = "autovision", dataset_id: Optional[str] = None) -> logging.Logger:
+    """Get a logger that writes global and optional dataset logs."""
+    ensure_base_dirs()
+    cache_key = (name, dataset_id or "-")
+    if cache_key in _LOGGER_CACHE:
+        return _LOGGER_CACHE[cache_key]
+
+    logger_name = f"{name}:{dataset_id}" if dataset_id else name
+    logger = logging.getLogger(logger_name)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
     logger.handlers.clear()
-    
-    # Create formatters
-    simple_formatter = logging.Formatter(
-        '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-    )
-    detailed_formatter = logging.Formatter(
-        '%(asctime)s - %(name)s - %(levelname)s - [%(funcName)s:%(lineno)d] - %(message)s'
-    )
-    
-    # Console handler (INFO level)
-    console_handler = logging.StreamHandler()
-    console_handler.setLevel(logging.INFO)
-    console_handler.setFormatter(simple_formatter)
-    logger.addHandler(console_handler)
-    
-    # Main log file handler (DEBUG level)
-    main_log_path = os.path.join(logs_dir, "autovision.log")
-    file_handler = logging.FileHandler(main_log_path, mode='a')
-    file_handler.setLevel(logging.DEBUG)
-    file_handler.setFormatter(detailed_formatter)
-    logger.addHandler(file_handler)
-    
-    # Experiment-specific log handler (if experiment_id provided)
-    if experiment_id:
-        exp_log_path = os.path.join(logs_dir, f"experiment_{experiment_id}.log")
-        exp_handler = logging.FileHandler(exp_log_path, mode='w')
-        exp_handler.setLevel(logging.DEBUG)
-        exp_handler.setFormatter(detailed_formatter)
-        logger.addHandler(exp_handler)
-    
+
+    fmt = DatasetFormatter("%(asctime)s | %(levelname)s | %(dataset_id)s | %(name)s | %(message)s")
+    logger.addHandler(_build_handler(LOGS_DIR / "autovision.log", fmt))
+
+    if dataset_id:
+        logger.addHandler(_build_handler(dataset_logs_dir(dataset_id) / "training.log", fmt))
+
+    class DatasetFilter(logging.Filter):
+        def filter(self, record: logging.LogRecord) -> bool:
+            record.dataset_id = dataset_id or "-"
+            return True
+
+    logger.addFilter(DatasetFilter())
+    _LOGGER_CACHE[cache_key] = logger
     return logger
 
 
-def get_logger():
-    if not logging.getLogger("autovision").handlers:
-        return setup_logging()
-    return logging.getLogger("autovision")
+def setup_logging(experiment_id=None):
+    """Backward compatible wrapper."""
+    return get_logger("autovision", dataset_id=experiment_id)
 
 
 class LogTracker:
+    """In-memory event tracker for compact run summaries."""
+
     def __init__(self, experiment_id):
         self.experiment_id = experiment_id
         self.start_time = datetime.now()
         self.events = []
-        self.logger = get_logger()
-    
+        self.logger = get_logger(dataset_id=experiment_id)
+
     def log_event(self, event_type, details):
         event = {
             "timestamp": datetime.now().isoformat(),
             "type": event_type,
-            "details": details
+            "details": details,
         }
         self.events.append(event)
         self.logger.info(f"[{event_type}] {details}")
-    
+
     def get_summary(self):
         duration = (datetime.now() - self.start_time).total_seconds()
         return {
@@ -76,5 +93,5 @@ class LogTracker:
             "start_time": self.start_time.isoformat(),
             "duration_seconds": duration,
             "total_events": len(self.events),
-            "events": self.events
+            "events": self.events,
         }

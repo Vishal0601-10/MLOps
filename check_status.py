@@ -1,10 +1,16 @@
 #!/usr/bin/env python
+"""
+System status checks.
+
+This file was previously broken (syntax/indentation errors, undefined variables).
+It is not part of the core pipeline but should remain runnable for developers.
+"""
+
 import os
 import sys
-import subprocess
 
 def check_python_env():
-    print("\n🔍 Checking Python Environment...")
+    print("\nChecking Python Environment...")
     print(f"   Python: {sys.executable}")
     print(f"   Version: {sys.version.split()[0]}")
     
@@ -17,7 +23,7 @@ def check_python_env():
         return True
 
 def check_dependencies():
-    print("\n🔍 Checking Dependencies...")
+    print("\nChecking Dependencies...")
     required = {
         'numpy': '< 2',
         'tensorflow': '>= 2.10',
@@ -47,7 +53,7 @@ def check_dependencies():
     return True
 
 def check_dataset():
-    print("\n🔍 Checking Dataset...")
+    print("\nChecking Dataset...")
     dataset_path = "dataset"
     
     if not os.path.exists(dataset_path):
@@ -58,29 +64,41 @@ def check_dataset():
     if not classes:
         print(f"   ✗ No class folders found in {dataset_path}")
         return False
-    
-    total_images = len([f for f in os.listdir(dataset_path) if f.lower().endswith(('.jpg', '.jpeg', '.png', '.gif'))])
-        print(f"   ✓ {cls}: {images} images")
-    
+
+    total_images = 0
+    for cls in classes:
+        cls_dir = os.path.join(dataset_path, cls)
+        images = [
+            f
+            for f in os.listdir(cls_dir)
+            if f.lower().endswith((".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"))
+        ]
+        total_images += len(images)
+        print(f"   ✓ {cls}: {len(images)} images")
+
     print(f"   ✓ Total: {total_images} images in {len(classes)} classes")
     return total_images > 0
 
 def check_config():
-    print("\n🔍 Checking Configuration...")
+    print("\nChecking Configuration...")
     
     if os.path.exists(".env"):
         print("   ✓ .env file found")
+        try:
+            content = open(".env", "r", encoding="utf-8").read()
+        except Exception:
+            content = ""
         if "OPENROUTER_API_KEY" in content:
-                print("   ✓ OPENROUTER_API_KEY configured")
-            else:
-                print("   ⚠ OPENROUTER_API_KEY not found in .env")
+            print("   ✓ OPENROUTER_API_KEY configured")
+        else:
+            print("   ⚠ OPENROUTER_API_KEY not found in .env")
     else:
         print("   ⚠ .env file not found")
     
     return True
 
 def check_directories():
-    print("\n🔍 Checking Directories...")
+    print("\nChecking Directories...")
     
     required_dirs = ["experiments", "registry", "dataset"]
     for dir_name in required_dirs:
@@ -97,7 +115,7 @@ def check_directories():
     return True
 
 def check_imports():
-    print("\n🔍 Checking Module Imports...")
+    print("\nChecking Module Imports...")
     
     modules = [
         "task_router",

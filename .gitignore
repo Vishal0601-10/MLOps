@@ -9,6 +9,7 @@ env/
 # Secrets
 .env
 .env.*
+!.env.example
 
 # Logs
 logs/
@@ -30,3 +31,15 @@ experiments/*
 Thumbs.db
 .idea/
 .vscode/
+
+# Claude Code AI tooling internals
+.claude/
+
+# Pytest cache
+.pytest_cache/
+
+# Model weights in registry (commit metadata only)
+registry/**/*.h5
+registry/**/*.pkl
+registry/**/*.pt
+registry/**/*.pth

@@ -1,4 +1,6 @@
 import json
+import os
+import re
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -8,8 +10,8 @@ from logger import get_logger
 
 logger = get_logger()
 
-OLLAMA_URL = "http://localhost:11434/api/generate"
-DEFAULT_MODEL = "deepseek-coder"
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434/api/generate")
+DEFAULT_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
 DEFAULT_MAX_MODELS = 5
 
 
@@ -34,10 +36,22 @@ Dataset metadata (JSON):
 {json.dumps(metadata, indent=2)}
 
 Requirements:
-- Recommend between 3 and {max_models} configurations.
+- Recommend exactly {max_models} configurations.
+- Return configurations in best-first order (ranked).
 - Only use deep learning models that are standard for this task.
-- Prefer architectures that are practical for a single-GPU or CPU-only machine.
+- Prefer architectures that are practical for a single-GPU or CPU-only machine, unless dataset is large.
 - Each configuration must include a short "reason" field explaining WHY it is a good choice.
+- Use ONLY the following image backbones when task is image_classification:
+  MobileNetV2, MobileNetV3Small, MobileNetV3Large,
+  EfficientNetB0, EfficientNetB1, EfficientNetB2, EfficientNetB3,
+  EfficientNetV2S, EfficientNetV2M,
+  ResNet50, ResNet101,
+  VGG16,
+  InceptionV3,
+  Xception,
+  DenseNet121,
+  NASNetMobile,
+  ConvNeXtTiny, ConvNeXtSmall
 
 For IMAGE CLASSIFICATION, you may choose from models like:
 MobileNetV2, MobileNetV3, EfficientNetB0/B2, ResNet50/101,
@@ -91,6 +105,19 @@ def _call_ollama(prompt: str, model: str = DEFAULT_MODEL) -> str:
     return content.strip()
 
 
+def _extract_json_array(raw_text: str) -> str:
+    """
+    If the LLM returns extra text, extract the first JSON array substring.
+    """
+    raw_text = (raw_text or "").strip()
+    if raw_text.startswith("[") and raw_text.endswith("]"):
+        return raw_text
+    m = re.search(r"\[[\s\S]*\]", raw_text)
+    if not m:
+        raise json.JSONDecodeError("No JSON array found", raw_text, 0)
+    return m.group(0)
+
+
 def _parse_and_validate_configs(
     raw_text: str,
     max_models: int,
@@ -100,7 +127,7 @@ def _parse_and_validate_configs(
     and return a cleaned list of configs.
     """
     try:
-        configs = json.loads(raw_text)
+        configs = json.loads(_extract_json_array(raw_text))
     except json.JSONDecodeError as e:
         logger.error(f"Failed to parse LLM response as JSON: {e}")
         raise
@@ -116,11 +143,29 @@ def _parse_and_validate_configs(
             continue
 
         # Basic type coercions / defaults
-        cfg.setdefault("learning_rate", 0.001)
-        cfg.setdefault("batch_size", 32)
-        cfg.setdefault("epochs", 10)
-        cfg.setdefault("fine_tune_layers", 0)
+        try:
+            cfg["learning_rate"] = float(cfg.get("learning_rate", 0.001))
+        except Exception:
+            cfg["learning_rate"] = 0.001
+        try:
+            cfg["batch_size"] = int(cfg.get("batch_size", 32))
+        except Exception:
+            cfg["batch_size"] = 32
+        try:
+            cfg["epochs"] = int(cfg.get("epochs", 10))
+        except Exception:
+            cfg["epochs"] = 10
+        try:
+            cfg["fine_tune_layers"] = int(cfg.get("fine_tune_layers", 0))
+        except Exception:
+            cfg["fine_tune_layers"] = 0
         cfg.setdefault("reason", "no reason provided by LLM")
+
+        # Clamp into safe ranges so LLM can't blow up training.
+        cfg["learning_rate"] = max(1e-6, min(1e-1, float(cfg["learning_rate"])))
+        cfg["batch_size"] = max(8, min(128, int(cfg["batch_size"])))
+        cfg["epochs"] = max(3, min(100, int(cfg["epochs"])))
+        cfg["fine_tune_layers"] = max(0, min(50, int(cfg["fine_tune_layers"])))
 
         cleaned.append(cfg)
         if len(cleaned) >= max_models:
@@ -129,7 +174,21 @@ def _parse_and_validate_configs(
     if not cleaned:
         raise ValueError("LLM returned no usable model configurations")
 
-    return cleaned
+    # Ensure uniqueness by model name.
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for c in cleaned:
+        m = str(c.get("model", "")).strip()
+        if not m or m in seen:
+            continue
+        seen.add(m)
+        out.append(c)
+        if len(out) >= max_models:
+            break
+    if len(out) < max_models:
+        raise ValueError("LLM returned insufficient unique model configs")
+
+    return out
 
 
 def generate_training_configs(
@@ -149,7 +208,7 @@ def generate_training_configs(
 
     try:
         prompt = _build_prompt(metadata, normalized_task, max_models)
-        raw_text = _call_ollama(prompt)
+        raw_text = _call_ollama(prompt, model=os.getenv("OLLAMA_MODEL", DEFAULT_MODEL))
         configs = _parse_and_validate_configs(raw_text, max_models)
 
         # Reasoning log

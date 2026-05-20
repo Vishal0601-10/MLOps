@@ -5,13 +5,15 @@ from datetime import datetime
 from pathlib import Path
 
 from logger import get_logger
+from paths import REGISTRY_DIR, atomic_write_json, ensure_base_dirs, registry_manifest_path
 
 
 class ModelRegistry:
-    def __init__(self, base_path: str = "registry"):
-        self.base_path = base_path
+    def __init__(self, base_path: str = None):
+        ensure_base_dirs()
+        self.base_path = str(REGISTRY_DIR if base_path is None else Path(base_path))
         self.logger = get_logger()
-        self.metadata_file = os.path.join(self.base_path, "manifest.json")
+        self.metadata_file = str(registry_manifest_path())
         self.manifest = self._load_manifest()
 
     def _load_manifest(self):
@@ -30,8 +32,7 @@ class ModelRegistry:
     def _save_manifest(self):
         try:
             os.makedirs(self.base_path, exist_ok=True)
-            with open(self.metadata_file, "w") as f:
-                json.dump(self.manifest, f, indent=2)
+            atomic_write_json(Path(self.metadata_file), self.manifest)
             self.logger.debug("Manifest saved to registry")
         except Exception as e:
             self.logger.error(f"Failed to save manifest: {e}")
@@ -86,8 +87,7 @@ class ModelRegistry:
 
         metadata_path = os.path.join(version_dir, "metadata.json")
         try:
-            with open(metadata_path, "w") as f:
-                json.dump(metadata, f, indent=2)
+            atomic_write_json(Path(metadata_path), metadata)
             self.logger.info(f"Metadata saved: {metadata_path}")
         except Exception as e:
             self.logger.error(f"Failed to save metadata: {e}")

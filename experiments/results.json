@@ -1,4 +1,15 @@
 {
   "experiments": [],
-  "summary": {}
+  "ds_test_tracker": {
+    "best_accuracy": 0.7,
+    "best_run_id": "run_1",
+    "run_count": 1,
+    "last_trained": "2026-03-31T11:30:27.951469"
+  },
+  "trial 1_20260331_114855": {
+    "best_accuracy": 0.9822221994400024,
+    "best_run_id": "8c8c8dd7-a61b-4647-9b89-8de3f3efdf85",
+    "run_count": 15,
+    "last_trained": "2026-03-31T12:11:47.229116"
+  }
 }

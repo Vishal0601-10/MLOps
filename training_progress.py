@@ -1,22 +1,25 @@
 import json
-import os
 from pathlib import Path
 from datetime import datetime
 import tensorflow as tf
+from logger import get_logger
+from paths import atomic_write_json, ensure_base_dirs
 
+logger = get_logger("training_progress")
 
 class TrainingProgressCallback(tf.keras.callbacks.Callback):
     def __init__(self, experiment_id, model_name, log_file=None):
         super().__init__()
+        ensure_base_dirs()
         self.experiment_id = experiment_id
         self.model_name = model_name
-        self.log_file = log_file or f"experiments/{experiment_id}/training_progress.json"
+        self.log_file = log_file
         self.epoch_logs = []
         self.start_time = datetime.now()
-        
-        # Create directory if needed
-        os.makedirs(os.path.dirname(self.log_file) or ".", exist_ok=True)
-        
+
+        if not self.log_file:
+            raise ValueError("TrainingProgressCallback requires an explicit log_file path")
+
         # Initialize progress file
         self._save_progress()
     
@@ -32,10 +35,9 @@ class TrainingProgressCallback(tf.keras.callbacks.Callback):
         }
         
         try:
-            with open(self.log_file, 'w') as f:
-                json.dump(progress_data, f, indent=2)
+            atomic_write_json(Path(self.log_file), progress_data)
         except Exception as e:
-            print(f"Error saving progress: {e}")
+            logger.error(f"Error saving progress: {e}")
     
     def on_epoch_end(self, epoch, logs=None):
         if logs is None:
@@ -43,10 +45,10 @@ class TrainingProgressCallback(tf.keras.callbacks.Callback):
         
         epoch_data = {
             "epoch": epoch + 1,
-            "loss": float(logs.get('loss', 0)),
-            "accuracy": float(logs.get('accuracy', 0)),
-            "val_loss": float(logs.get('val_loss', 0)),
-            "val_accuracy": float(logs.get('val_accuracy', 0)),
+            "loss": float(logs.get("loss", 0.0) or 0.0),
+            "accuracy": float(logs.get("accuracy", 0.0) or 0.0),
+            "val_loss": float(logs.get("val_loss", 0.0) or 0.0),
+            "val_accuracy": float(logs.get("val_accuracy", 0.0) or 0.0),
             "timestamp": datetime.now().isoformat()
         }
         
@@ -65,17 +67,19 @@ class TrainingProgressCallback(tf.keras.callbacks.Callback):
         }
         
         try:
-            with open(self.log_file, 'w') as f:
-                json.dump(progress_data, f, indent=2)
+            atomic_write_json(Path(self.log_file), progress_data)
         except Exception as e:
-            print(f"Error saving final progress: {e}")
+            logger.error(f"Error saving final progress: {e}")
 
 
 class TrainingProgressTracker:
     def __init__(self, experiment_id, model_name):
+        ensure_base_dirs()
         self.experiment_id = experiment_id
         self.model_name = model_name
-        self.log_file = f"experiments/{experiment_id}/training_progress.json"
+        raise NotImplementedError(
+            "TrainingProgressTracker is deprecated. Use MetricWatchdog (Keras) or write metrics into run_dir()."
+        )
         self.epoch_logs = []
         self.start_time = datetime.now()
         
@@ -109,10 +113,9 @@ class TrainingProgressTracker:
         }
         
         try:
-            with open(self.log_file, 'w') as f:
-                json.dump(progress_data, f, indent=2)
+            _atomic_write_json(self.log_file, progress_data)
         except Exception as e:
-            print(f"Error saving progress: {e}")
+            logger.error(f"Error saving progress: {e}")
     
     def finish(self):
         progress_data = {
@@ -126,29 +129,24 @@ class TrainingProgressTracker:
         }
         
         try:
-            with open(self.log_file, 'w') as f:
-                json.dump(progress_data, f, indent=2)
+            _atomic_write_json(self.log_file, progress_data)
         except Exception as e:
-            print(f"Error finishing progress: {e}")
+            logger.error(f"Error finishing progress: {e}")
 
 
 def get_training_progress(experiment_id):
-    log_file = f"experiments/{experiment_id}/training_progress.json"
+    # Backward-compatible helper is intentionally removed in favor of run-scoped progress.
+    return None
     
     try:
         if os.path.exists(log_file):
             with open(log_file, 'r') as f:
                 return json.load(f)
     except Exception as e:
-        print(f"Error reading progress: {e}")
+        logger.error(f"Error reading progress: {e}")
     
     return None
 
 
 def delete_training_progress(experiment_id):
-    log_file = f"experiments/{experiment_id}/training_progress.json"
-    try:
-        if os.path.exists(log_file):
-            os.remove(log_file)
-    except Exception as e:
-        print(f"Error deleting progress: {e}")
+    return None

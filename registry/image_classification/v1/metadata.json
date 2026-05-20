@@ -1,17 +1,20 @@
 {
-  "version": 1,
+  "version": "v1",
   "task_type": "image_classification",
-  "experiment_id": "41db3954-2cbf-49c7-875e-cf82f097c8cd",
-  "registered_at": "2026-03-10T12:10:12.884613",
+  "experiment_id": "8c8c8dd7-a61b-4647-9b89-8de3f3efdf85",
+  "registered_at": "2026-03-31T12:11:47.285701",
   "metrics": {
-    "val_accuracy": 0.9950000047683716
+    "val_accuracy": 0.9822221994400024
   },
   "config": {
     "model": "MobileNetV2",
     "learning_rate": 0.001,
     "batch_size": 32,
     "epochs": 10,
-    "fine_tune_layers": 20
+    "fine_tune_layers": 10,
+    "reason": "Fallback config (LLM failed)",
+    "dataset_id": "trial 1_20260331_114855",
+    "dataset_name": "trial 1"
   },
-  "model_path": "registry\\image_classification\\v1\\model.h5"
+  "model_path": "E:\\autovision-agent\\autovision-agent\\registry\\image_classification\\v1\\model.h5"
 }

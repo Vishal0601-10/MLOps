@@ -1,78 +1,112 @@
-import pandas as pd
-import os
-from sklearn.model_selection import train_test_split
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import accuracy_score
+import json
+import pickle
+from pathlib import Path
+from typing import Any, Dict, Optional
+
 import joblib
-from training_progress import TrainingProgressTracker
+import numpy as np
+import pandas as pd
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
+from sklearn.metrics import accuracy_score, mean_squared_error
+from sklearn.preprocessing import LabelEncoder, StandardScaler
 
-def train_tabular_model(config, dataset_path, experiment_id=None, model_name=None):
-    file = [f for f in os.listdir(dataset_path) if f.endswith(".csv")][0]
-    df = pd.read_csv(os.path.join(dataset_path, file))
+from paths import atomic_write_json, dataset_dir, run_dir
 
-    X = df.iloc[:, :-1]
-    y = df.iloc[:, -1]
+def train_tabular_model(
+    config: Dict[str, Any],
+    dataset_path: str,
+    experiment_id: Optional[str] = None,
+    model_name: Optional[str] = None,
+    dataset_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Trains RandomForestClassifier/Regressor on preprocessed train.csv and val.csv.
+    Saves artifacts into the run artifacts directory.
+    """
+    root = Path(dataset_path)
+    train_csv = root / "train.csv"
+    val_csv = root / "val.csv"
+    if not train_csv.exists() or not val_csv.exists():
+        # fallback: try dataset_dir(dataset_id)
+        if dataset_id:
+            root2 = dataset_dir(dataset_id)
+            train_csv = root2 / "train.csv"
+            val_csv = root2 / "val.csv"
+    if not train_csv.exists() or not val_csv.exists():
+        raise FileNotFoundError("Missing train.csv/val.csv. Run DatasetPreprocessor first.")
 
-    X_train, X_val, y_train, y_val = train_test_split(X, y, test_size=0.2, random_state=42)
+    train_df = pd.read_csv(train_csv)
+    val_df = pd.read_csv(val_csv)
 
-    model = RandomForestClassifier(
-        n_estimators=config.get("n_estimators", 100),
-        max_depth=config.get("max_depth", None),
-        random_state=42,
-        n_jobs=-1
-    )
+    target = config.get("target_column") or config.get("target") or config.get("label_column")
+    if not target:
+        target = train_df.columns[-1]
 
-    # Use warm_start to implement early stopping pattern
-    warm_start_model = RandomForestClassifier(
-        max_depth=config.get("max_depth", None),
-        random_state=42,
-        n_jobs=-1,
-        warm_start=True
-    )
-    
-    # Initialize progress tracker (optional for live tracking)
-    tracker = None
-    if experiment_id and model_name:
-        tracker = TrainingProgressTracker(
-            experiment_id=experiment_id,
-            model_name=model_name or config.get("model", "unknown")
+    feature_cols = [c for c in train_df.columns if c != target]
+    if not feature_cols:
+        raise ValueError("No feature columns detected")
+
+    X_train = train_df[feature_cols].copy()
+    y_train = train_df[target].copy()
+    X_val = val_df[feature_cols].copy()
+    y_val = val_df[target].copy()
+
+    # Encode categoricals with LabelEncoder per column.
+    label_encoders: dict[str, LabelEncoder] = {}
+    for col in feature_cols:
+        if X_train[col].dtype == object:
+            le = LabelEncoder()
+            X_train[col] = le.fit_transform(X_train[col].astype(str))
+            X_val[col] = le.transform(X_val[col].astype(str))
+            label_encoders[col] = le
+
+    # Scale numeric features.
+    numeric_cols = [c for c in feature_cols if X_train[c].dtype != object]
+    scaler = StandardScaler()
+    if numeric_cols:
+        X_train[numeric_cols] = scaler.fit_transform(X_train[numeric_cols].values)
+        X_val[numeric_cols] = scaler.transform(X_val[numeric_cols].values)
+
+    task = (config.get("task_type") or "").lower()
+    is_reg = "regression" in task
+    if not task:
+        # infer from y dtype
+        is_reg = np.issubdtype(y_train.dtype, np.number) and "classification" not in (config.get("task") or "").lower()
+
+    if is_reg:
+        model = RandomForestRegressor(
+            n_estimators=int(config.get("n_estimators", 200)),
+            max_depth=config.get("max_depth", None),
+            random_state=42,
+            n_jobs=-1,
         )
-    
-    # Early stopping with incremental training
-    best_val_acc = 0
-    patience = config.get("patience", 5)
-    patience_counter = 0
-    n_estimators_per_step = 10
-    
-    for iteration in range(1, config.get("n_estimators", 100) // n_estimators_per_step + 1):
-        warm_start_model.n_estimators = iteration * n_estimators_per_step
-        warm_start_model.fit(X_train, y_train)
-        
-        val_preds = warm_start_model.predict(X_val)
-        val_acc = accuracy_score(y_val, val_preds)
-        
-        # Log progress if tracker is available
-        if tracker:
-            train_preds = warm_start_model.predict(X_train)
-            train_acc = accuracy_score(y_train, train_preds)
-            tracker.log_epoch(epoch=iteration, accuracy=train_acc, val_accuracy=val_acc)
-        
-        if val_acc > best_val_acc:
-            best_val_acc = val_acc
-            patience_counter = 0
-            model = warm_start_model  # Keep best model
-        else:
-            patience_counter += 1
-            if patience_counter >= patience:
-                break
-    
-    # Mark training as complete
-    if tracker:
-        tracker.finish()
-    
+    else:
+        model = RandomForestClassifier(
+            n_estimators=int(config.get("n_estimators", 200)),
+            max_depth=config.get("max_depth", None),
+            random_state=42,
+            n_jobs=-1,
+        )
+
+    model.fit(X_train, y_train)
     preds = model.predict(X_val)
-    acc = accuracy_score(y_val, preds)
+    if is_reg:
+        rmse = float(mean_squared_error(y_val, preds, squared=False))
+        metrics: Dict[str, Any] = {"rmse": rmse}
+    else:
+        acc = float(accuracy_score(y_val, preds))
+        metrics = {"val_accuracy": acc}
 
-    joblib.dump(model, "model.pkl")
+    # Persist artifacts
+    if dataset_id and experiment_id:
+        out_dir = run_dir(dataset_id, experiment_id)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        joblib.dump(model, out_dir / "model.pkl")
+        atomic_write_json(out_dir / "feature_names.json", feature_cols)
+        with open(out_dir / "label_encoders.pkl", "wb") as f:
+            pickle.dump(label_encoders, f)
+        joblib.dump(scaler, out_dir / "scaler.pkl")
+    else:
+        joblib.dump(model, "model.pkl")
 
-    return {"val_accuracy": acc}
+    return metrics

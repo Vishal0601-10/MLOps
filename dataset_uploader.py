@@ -5,6 +5,15 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
+from paths import (
+    atomic_write_json,
+    dataset_dir,
+    dataset_logs_dir,
+    dataset_manifest_path,
+    dataset_runs_dir,
+    ensure_base_dirs,
+)
+
 
 logger = logging.getLogger(__name__)
 
@@ -12,10 +21,10 @@ logger = logging.getLogger(__name__)
 class DatasetUploader:
     """Handles dataset folder uploads and basic structure analysis."""
 
-    def __init__(self, upload_dir: str = "uploaded_datasets"):
-        self.upload_dir = Path(upload_dir)
-        self.upload_dir.mkdir(exist_ok=True)
-        self.metadata_file = self.upload_dir / "datasets_manifest.json"
+    def __init__(self):
+        ensure_base_dirs()
+        self.metadata_file = dataset_manifest_path()
+        self.metadata_file.parent.mkdir(parents=True, exist_ok=True)
         self.datasets = self._load_manifest()
         self.max_size_gb = 10  # Support up to 10GB datasets
 
@@ -26,8 +35,7 @@ class DatasetUploader:
         return {"datasets": {}}
 
     def _save_manifest(self):
-        with open(self.metadata_file, "w") as f:
-            json.dump(self.datasets, f, indent=2)
+        atomic_write_json(self.metadata_file, self.datasets)
 
     def _get_folder_size_mb(self, path: str) -> float:
         total = 0
@@ -152,20 +160,25 @@ class DatasetUploader:
             if not source_path.exists() or not source_path.is_dir():
                 raise ValueError(f"Folder not found: {source_folder_path}")
 
-            # Create dataset directory
+            # Create dataset directory structure
             dataset_id = f"{dataset_name}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-            dataset_path = self.upload_dir / dataset_id
+            data_path = dataset_dir(dataset_id)
+            runs_path = dataset_runs_dir(dataset_id)
+            logs_path = dataset_logs_dir(dataset_id)
+            data_path.mkdir(parents=True, exist_ok=True)
+            runs_path.mkdir(parents=True, exist_ok=True)
+            logs_path.mkdir(parents=True, exist_ok=True)
 
-            logger.info(f"Copying dataset from {source_path} to {dataset_path}")
+            logger.info(f"Copying dataset from {source_path} to {data_path}")
 
             # Copy entire folder
-            shutil.copytree(source_path, dataset_path, dirs_exist_ok=True)
+            shutil.copytree(source_path, data_path, dirs_exist_ok=True)
 
             # Analyze structure
-            analysis = self._analyze_folder_structure(str(dataset_path))
+            analysis = self._analyze_folder_structure(str(data_path))
 
             # Calculate size
-            total_size_mb = self._get_folder_size_mb(str(dataset_path))
+            total_size_mb = self._get_folder_size_mb(str(data_path))
             total_size_gb = round(total_size_mb / 1024, 2)
 
             if total_size_gb > self.max_size_gb:
@@ -181,13 +194,15 @@ class DatasetUploader:
             dataset_info = {
                 "id": dataset_id,
                 "name": dataset_name,
-                "path": str(dataset_path),
+                "path": str(data_path),
                 "created_at": datetime.now().isoformat(),
                 "total_size_mb": total_size_mb,
                 "total_size_gb": total_size_gb,
                 "folder_structure": analysis,
                 "task_type": task_type,
                 "status": "ready",
+                "preprocessed": False,
+                "ready_for_training": True,
             }
 
             self.datasets["datasets"][dataset_id] = dataset_info
@@ -216,7 +231,8 @@ class DatasetUploader:
         try:
             dataset_info = self.datasets["datasets"].get(dataset_id)
             if dataset_info:
-                shutil.rmtree(dataset_info["path"], ignore_errors=True)
+                ds_root = Path(dataset_info["path"]).parent
+                shutil.rmtree(ds_root, ignore_errors=True)
                 del self.datasets["datasets"][dataset_id]
                 self._save_manifest()
                 logger.info(f"Dataset deleted: {dataset_id}")
@@ -228,6 +244,22 @@ class DatasetUploader:
     def get_dataset_path(self, dataset_id: str):
         info = self.get_dataset_info(dataset_id)
         return Path(info["path"]) if info else None
+
+    def update_dataset_task_type(self, dataset_id: str, task_type: str):
+        info = self.get_dataset_info(dataset_id)
+        if not info:
+            raise ValueError(f"Dataset not found: {dataset_id}")
+        info["task_type"] = task_type
+        self._save_manifest()
+        return info
+
+    def update_dataset_metadata(self, dataset_id: str, updates: dict):
+        info = self.get_dataset_info(dataset_id)
+        if not info:
+            raise ValueError(f"Dataset not found: {dataset_id}")
+        info.update(updates)
+        self._save_manifest()
+        return info
 
     def get_train_test_paths(self, dataset_id: str):
         info = self.get_dataset_info(dataset_id)
